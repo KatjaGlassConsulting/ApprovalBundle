@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.5.1
+
+- fix handling of missing date key when checking the break times
+
 ## 2.5
 
 - add tests

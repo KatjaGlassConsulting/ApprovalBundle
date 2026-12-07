@@ -52,9 +52,9 @@ class BreakTimeCheckToolGERTest extends TestCase
     }
 
     /**
-     * @param int|null $freeDaysCustomerId configured as "customer for free days"
+     * @param mixed $freeDaysCustomerId raw configuration value of the "customer for free days"
      */
-    private function createSut(?int $freeDaysCustomerId = null): BreakTimeCheckToolGER
+    private function createSut(mixed $freeDaysCustomerId = null): BreakTimeCheckToolGER
     {
         $translator = $this->createMock(TranslatorInterface::class);
         $translator->method('trans')->willReturnArgument(0);
@@ -237,6 +237,48 @@ class BreakTimeCheckToolGERTest extends TestCase
 
         self::assertArrayNotHasKey(self::MONDAY, $errors);
         self::assertSame([self::TUESDAY => []], $errors);
+    }
+
+    public function testWorkOnADayOffIsReportedOnceEvenWithoutOtherErrorsThatDay(): void
+    {
+        // Monday is a day off, but the user also booked two short regular records on it.
+        // No other rule fires for Monday, so the offday check is the first one to write
+        // that date into the errors array - it must not trip over the missing key.
+        $errors = $this->createSut(self::FREE_DAYS_CUSTOMER_ID)->checkBreakTime([
+            $this->createTimesheet(self::MONDAY . ' 00:00', self::MONDAY . ' 08:00', self::FREE_DAYS_CUSTOMER_ID),
+            $this->createTimesheet(self::MONDAY . ' 09:00', self::MONDAY . ' 10:00'),
+            $this->createTimesheet(self::MONDAY . ' 11:00', self::MONDAY . ' 12:00'),
+        ]);
+
+        self::assertSame([self::MONDAY => ['error.work_offdays']], $errors);
+    }
+
+    /**
+     * @dataProvider provideUnconfiguredFreeDaysCustomer
+     */
+    public function testAnUnconfiguredFreeDaysCustomerDisablesTheDaysOffHandling(mixed $configuredValue): void
+    {
+        // without a valid "customer for free days" nothing is treated as a day off:
+        // no record is filtered out and no offday error is reported
+        $errors = $this->createSut($configuredValue)->checkBreakTime([
+            $this->createTimesheet(self::MONDAY . ' 09:00', self::MONDAY . ' 11:00'),
+            $this->createTimesheet(self::TUESDAY . ' 09:00', self::TUESDAY . ' 11:00', self::FREE_DAYS_CUSTOMER_ID),
+        ]);
+
+        self::assertSame([self::MONDAY => [], self::TUESDAY => []], $errors);
+    }
+
+    /**
+     * @return array<string, array{mixed}>
+     */
+    public static function provideUnconfiguredFreeDaysCustomer(): array
+    {
+        return [
+            'not configured' => [null],
+            'empty string' => [''],
+            'zero' => ['0'],
+            'not numeric' => ['abc'],
+        ];
     }
 
     public function testWithoutTimesheetsThereAreNoErrors(): void

@@ -27,10 +27,8 @@ class BreakTimeCheckToolGER
     {
         $errors = [];
 
-        $customerId = (int) $this->settingsTool->getConfiguration(ConfigEnum::CUSTOMER_FOR_FREE_DAYS, null);
-        if ($customerId !== null) {
-            $customerId = (int) $customerId;
-        }
+        $configuredCustomerId = $this->settingsTool->getConfiguration(ConfigEnum::CUSTOMER_FOR_FREE_DAYS, null);
+        $customerId = is_numeric($configuredCustomerId) && (int) $configuredCustomerId > 0 ? (int) $configuredCustomerId : null;
         $offdays = [];
         foreach ($timesheets as $timesheet) {
             if ($timesheet->getProject()->getCustomer()->getId() === $customerId) {
@@ -57,13 +55,13 @@ class BreakTimeCheckToolGER
 
     private function checkOffdayWork($timesheets, &$errors, $offdays)
     {
+        $message = $this->translator->trans('error.work_offdays');
+
         foreach ($timesheets as $timesheet) {
-            if (
-                \in_array($timesheet->getBegin()->format('Y-m-d'), $offdays) &&
-                ($errors[$timesheet->getBegin()->format('Y-m-d')] == null ||
-                    \in_array($this->translator->trans('error.work_offdays'), $errors[$timesheet->getBegin()->format('Y-m-d')]) == false)
-            ) {
-                $errors[$timesheet->getBegin()->format('Y-m-d')][] = $this->translator->trans('error.work_offdays');
+            $day = $timesheet->getBegin()->format('Y-m-d');
+
+            if (\in_array($day, $offdays, true) && !\in_array($message, $errors[$day] ?? [], true)) {
+                $errors[$day][] = $message;
             }
         }
     }
