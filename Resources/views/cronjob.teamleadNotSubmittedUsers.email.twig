@@ -4,7 +4,7 @@
         <p>{{ value[0].user }}</p>
         {% for approval in value %}
             <a href="{{ approval.url }}">
-                {{ approval.week }}
+                {{ approval.week.label }}
             </a>
             <br/>
         {% endfor %}

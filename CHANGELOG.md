@@ -3,6 +3,7 @@
 ## 2.5.1
 
 - fix handling of missing date key when checking the break times
+- fix mail templates to enable kimai:bundle:approval: commands
 
 ## 2.5
 
