@@ -19,7 +19,17 @@
 {% endblock %}
 
 {% block report %}
-    {{ tables.actions(all_rows_datatable) }}
+    <div class="d-flex flex-wrap justify-content-between align-items-start gap-2 mb-3">
+        {{ tables.actions(all_rows_datatable) }}
+        {% if auto_approve_count > 0 %}
+            {{ form_start(auto_approve_form) }}
+                {{ form_widget(auto_approve_form.approvals) }}
+                <button type="submit" class="btn btn-primary confirmation-link" title="{{ 'tooltip.auto_approve'|trans }}" data-question="{{ 'confirm.auto_approve'|trans }}">
+                    {{ icon('success', true) }} {{ 'label.auto_approve'|trans }}
+                </button>
+            {{ form_end(auto_approve_form) }}
+        {% endif %}
+    </div>
     {{ tables.header(all_rows_datatable) }}
 
     {% set sortedColumns = all_rows_datatable.sortedColumnNames %}

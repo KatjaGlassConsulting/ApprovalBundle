@@ -26,6 +26,13 @@ The admins can see and update any approval the same way the teamlead could do fo
 
 ![Example process for Admins](./_documentation/ApprovalAdmin.gif)
 
+## Bulk approval
+
+The "To approve" page offers an "Approve all" button, which approves all weeks currently listed with the status "submitted" in one step.
+When the breaktime check is activated, weeks with breaktime issues are not approved, all other weeks are. The check uses exactly the same week and rules as the weekly report, so a week which is skipped always shows the corresponding issues there. The skipped weeks are listed in a message and need to be approved manually.
+
+The button approves exactly the weeks that are listed, so a user or date filter is respected. Team members can only be approved by their teamlead and admins can approve everybody. Own weeks are only part of the bulk approval when the "Self approve for teamleads" setting is activated.
+
 ## Lockdown Process (required LockdownBundle)
 
 The "LockdownPeriodPerUser" is used. As an admin you can see the lockdown settings per user. This period should only be updated by the approval bundle and not manually.
