@@ -336,7 +336,8 @@ class ApprovalRepository extends ServiceEntityRepository
                             'label' => $this->formatting->parseDate(clone $item->getStartDate()),
                             'value' => (clone $item->getStartDate()),
                         ],
-                        'status' => $item->getHistory()[0]->getStatus()->getName()
+                        'status' => $item->getHistory()[0]->getStatus()->getName(),
+                        'approvalId' => $item->getId()
                     ];
             }
 
@@ -365,10 +366,15 @@ class ApprovalRepository extends ServiceEntityRepository
                 ->andWhere('c.id != :customerId')
                 ->setParameter('customerId', $freeDays);
         }
+        /** @var array<Timesheet> $firstDayWork */
         $firstDayWork = $firstDayWorkQuery
             ->getQuery()
             ->getResult();
-        $firstDay = $firstDayWork ? $firstDayWork[0]->getBegin() : new DateTime('today');
+
+        // the DateTime must be cloned, otherwise the modifications below change the begin of the
+        // doctrine managed timesheet entity and every later read in this request returns a wrong value
+        $firstDay = $firstDayWork ? $firstDayWork[0]->getBegin() : null;
+        $firstDay = null !== $firstDay ? clone $firstDay : new DateTime('today');
 
         $approval_workflow_start = $this->settingsTool->getConfiguration(ConfigEnum::APPROVAL_WORKFLOW_START);
         if ($approval_workflow_start == '') {
@@ -377,7 +383,7 @@ class ApprovalRepository extends ServiceEntityRepository
         $approval_ws_start_week = (new DateTime($approval_workflow_start))->modify('-7 day')->format('Y-m-d');
 
         if ($firstDay->format('D') !== 'Mon') {
-            $firstDay = clone new DateTime($firstDay->modify('last monday')->format('Y-m-d H:i:s'));
+            $firstDay = new DateTime($firstDay->modify('last monday')->format('Y-m-d H:i:s'));
         }
         while ($firstDay <= new DateTime('today')) {
             if (!\in_array($firstDay, $approvedWeeks) && $firstDay->format('Y-m-d') > $approval_ws_start_week) {

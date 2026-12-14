@@ -462,6 +462,26 @@
           Jahr werden entsprechend dieser positiven / negativen Werte berechnet.
         </target>
       </trans-unit>
+      <trans-unit id="aPv7Kq1" resname="label.auto_approve">
+        <source>label.auto_approve</source>
+        <target>Alle genehmigen</target>
+      </trans-unit>
+      <trans-unit id="bPv7Kq2" resname="tooltip.auto_approve">
+        <source>tooltip.auto_approve</source>
+        <target>Alle eingereichten Wochen ohne Pausenzeitfehler genehmigen</target>
+      </trans-unit>
+      <trans-unit id="cPv7Kq3" resname="confirm.auto_approve">
+        <source>confirm.auto_approve</source>
+        <target>Sollen wirklich alle eingereichten Wochen genehmigt werden? Wochen mit Pausenzeitfehlern werden nicht genehmigt.</target>
+      </trans-unit>
+      <trans-unit id="dPv7Kq4" resname="success.auto_approve">
+        <source>success.auto_approve</source>
+        <target>Genehmigte Wochen: %count%</target>
+      </trans-unit>
+      <trans-unit id="ePv7Kq5" resname="warning.auto_approve_failed">
+        <source>warning.auto_approve_failed</source>
+        <target>Nicht genehmigt wegen Pausenzeitfehlern: %weeks%</target>
+      </trans-unit>
     </body>
   </file>
 </xliff>

@@ -25,6 +25,8 @@ use App\Utils\Pagination;
 use DateTime;
 use Doctrine\ORM\Exception\ORMException;
 use KimaiPlugin\ApprovalBundle\Entity\Approval;
+use KimaiPlugin\ApprovalBundle\Entity\ApprovalHistory;
+use KimaiPlugin\ApprovalBundle\Entity\ApprovalStatus;
 use KimaiPlugin\ApprovalBundle\Entity\ApprovalWorkdayHistory;
 use KimaiPlugin\ApprovalBundle\Enumeration\ConfigEnum;
 use KimaiPlugin\ApprovalBundle\Enumeration\FormEnum;
@@ -34,22 +36,28 @@ use KimaiPlugin\ApprovalBundle\Form\WeekByUserForm;
 use KimaiPlugin\ApprovalBundle\Form\Toolbar\ApprovalToolbarForm;
 use KimaiPlugin\ApprovalBundle\Repository\ApprovalHistoryRepository;
 use KimaiPlugin\ApprovalBundle\Repository\ApprovalRepository;
+use KimaiPlugin\ApprovalBundle\Repository\ApprovalStatusRepository;
 use KimaiPlugin\ApprovalBundle\Repository\ApprovalTimesheetRepository;
 use KimaiPlugin\ApprovalBundle\Repository\ApprovalWorkdayHistoryRepository;
+use KimaiPlugin\ApprovalBundle\Repository\LockdownRepository;
 use KimaiPlugin\ApprovalBundle\Repository\ReportRepository;
 use KimaiPlugin\ApprovalBundle\Repository\Query\ApprovalQuery;
 use KimaiPlugin\ApprovalBundle\Toolbox\BreakTimeCheckToolGER;
+use KimaiPlugin\ApprovalBundle\Toolbox\EmailTool;
 use KimaiPlugin\ApprovalBundle\Toolbox\Formatting;
 use KimaiPlugin\ApprovalBundle\Toolbox\SecurityTool;
 use KimaiPlugin\ApprovalBundle\Toolbox\SettingsTool;
 use Pagerfanta\Adapter\ArrayAdapter;
 use Symfony\Component\ExpressionLanguage\Expression;
+use Symfony\Component\Form\Extension\Core\Type\HiddenType;
 use Symfony\Component\Form\FormInterface;
 use Symfony\Component\Form\FormView;
+use Symfony\Component\HttpFoundation\RedirectResponse;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\Routing\Attribute\Route;
 use Symfony\Component\Security\Http\Attribute\IsGranted;
+use Symfony\Contracts\Translation\TranslatorInterface;
 
 #[Route(path: '/approval')]
 class WeekReportController extends BaseApprovalController
@@ -64,8 +72,12 @@ class WeekReportController extends BaseApprovalController
         private Formatting $formatting,
         private TimesheetRepository $timesheetRepository,
         private ApprovalTimesheetRepository $approvalTimesheetRepository,
+        private ApprovalStatusRepository $approvalStatusRepository,
+        private LockdownRepository $lockdownRepository,
         private BreakTimeCheckToolGER $breakTimeCheckToolGER,
-        private ReportRepository $reportRepository
+        private EmailTool $emailTool,
+        private ReportRepository $reportRepository,
+        private TranslatorInterface $translator
     ) {
     }
 
@@ -131,8 +143,7 @@ class WeekReportController extends BaseApprovalController
             $overtimeDuration = $this->approvalRepository->getExpectedActualDurationsForYear($selectedUser, $end);
         }
 
-        $canManageHimself = $this->securityTool->canViewAllApprovals() || ($this->securityTool->canViewTeamApprovals() &&
-            ($this->settingsTool->getConfiguration(ConfigEnum::APPROVAL_TEAMLEAD_SELF_APPROVE_NY) == '1'));
+        $canManageHimself = $this->canManageHimself();
 
         $renderParams = [
             'approve' => $this->parseToHistoryView($selectedUser, $startWeek),
@@ -176,11 +187,129 @@ class WeekReportController extends BaseApprovalController
             return $this->redirectToRoute('approval_bundle_to_approve');
         }
 
-        if ($this->settingsTool->getConfiguration(ConfigEnum::APPROVAL_TEAMLEAD_SELF_APPROVE_NY) == '1') {
-            $users = $this->getUsers(true);
-        } else {
-            $users = $this->getUsers(false);
+        [$allRows, $pastRows, $currentRows, $futureRows, $warningNoUsers] = $this->findToApproveRows($query);
+
+        $allRowsDataTable = new DataTable('approval_all_entries', $query);
+        $allRowsDataTable->deactivateConfiguration();
+        $allRowsDataTable->addColumn("user");
+        $allRowsDataTable->addColumn("week");
+        $allRowsDataTable->addColumn("status");
+        $allRowsDataTable->addColumn("actions", ['class' => 'actions alwaysVisible']);
+
+        $allRowsAdapter = new ArrayAdapter($allRows);
+        $allRowsPagination = new Pagination($allRowsAdapter);
+        $allRowsDataTable->setPagination($allRowsPagination);
+        $allRowsDataTable->setSearchForm($form);
+
+        $approvableRows = $this->filterApprovableRows(array_merge($pastRows, $currentRows, $futureRows));
+
+        return $this->render('@Approval/to_approve.html.twig', [
+            'current_tab' => 'to_approve',
+            'all_rows_datatable' => $allRowsDataTable,
+            'past_rows' => $pastRows,
+            'current_rows' => $currentRows,
+            'future_rows' => $futureRows,
+            'warningNoUsers' => $warningNoUsers,
+            'auto_approve_form' => $this->createAutoApproveForm(array_column($approvableRows, 'approvalId'))->createView(),
+            'auto_approve_count' => \count($approvableRows)
+        ] + $this->getDefaultTemplateParams($this->settingsTool));
+    }
+
+    /**
+     * Approves the weeks that were displayed in the "to approve" table, but only if they are still submitted
+     * and belong to a user the current user is allowed to approve.
+     */
+    #[Route(path: '/to_approve/auto_approve', name: 'approval_bundle_to_approve_auto_approve', methods: ['POST'])]
+    #[IsGranted(new Expression("is_granted('view_team_approval') or is_granted('view_all_approval')"))]
+    public function autoApprove(Request $request): RedirectResponse
+    {
+        $form = $this->createAutoApproveForm();
+        $form->handleRequest($request);
+
+        if (!$form->isSubmitted() || !$form->isValid()) {
+            $this->flashError('action.csrf.error');
+
+            return $this->redirectToRoute('approval_bundle_to_approve', $request->query->all());
         }
+
+        $allowedUserIds = array_map(fn(User $user) => $user->getId(), $this->getApprovableUsers());
+        $currentUserId = $this->getUser()->getId();
+        $canManageHimself = $this->canManageHimself();
+
+        $approved = 0;
+        $notApproved = [];
+        $lockdownApprovals = [];
+
+        foreach ($this->getSubmittedApprovalIds($form) as $approvalId) {
+            $approval = $this->approvalRepository->find($approvalId);
+
+            if (null === $approval) {
+                continue;
+            }
+
+            $userId = $approval->getUser()->getId();
+
+            // the form data is user input, so the approval has to be validated again
+            if (!\in_array($userId, $allowedUserIds, true) || (!$canManageHimself && $userId === $currentUserId)) {
+                continue;
+            }
+
+            $lastStatus = $this->approvalHistoryRepository->findLastStatus($approval->getId());
+            if (null === $lastStatus || $lastStatus->getStatus()->getName() !== ApprovalStatus::SUBMITTED) {
+                continue;
+            }
+
+            if ($this->hasBreakTimeIssues($approval)) {
+                $notApproved[] = $approval->getUser()->getDisplayName() . ' (' . $this->formatting->parseDate($approval->getStartDate()) . ')';
+                continue;
+            }
+
+            $this->approveApproval($approval);
+            $lockdownApprovals[$userId] = $approval;
+            $approved++;
+        }
+
+        foreach ($lockdownApprovals as $approval) {
+            $this->lockdownRepository->updateLockWeek($approval, $this->approvalRepository);
+        }
+
+        if ($approved > 0) {
+            $this->addFlash('success', $this->translator->trans('success.auto_approve', ['%count%' => $approved]));
+        }
+
+        if ([] !== $notApproved) {
+            $this->addFlash('warning', $this->translator->trans('warning.auto_approve_failed', ['%weeks%' => implode(', ', $notApproved)]));
+        }
+
+        return $this->redirectToRoute('approval_bundle_to_approve', $request->query->all());
+    }
+
+    /**
+     * @return array<int>
+     */
+    private function getSubmittedApprovalIds(FormInterface $form): array
+    {
+        $submitted = (string) $form->get('approvals')->getData();
+
+        $result = [];
+        foreach (explode(',', $submitted) as $approvalId) {
+            $approvalId = trim($approvalId);
+            if (ctype_digit($approvalId)) {
+                $result[] = (int) $approvalId;
+            }
+        }
+
+        return array_values(array_unique($result));
+    }
+
+    /**
+     * Returns all rows of the "to approve" table, already filtered and sorted by the given query.
+     *
+     * @return array{0: array, 1: array, 2: array, 3: array, 4: bool}
+     */
+    private function findToApproveRows(ApprovalQuery $query): array
+    {
+        $users = $this->getApprovableUsers();
 
         $warningNoUsers = false;
         if (empty($users)) {
@@ -285,26 +414,102 @@ class WeekReportController extends BaseApprovalController
         }
         $pastRows = $this->approvalRepository->filterPastWeeksNotApproved($pastRows);
 
-        $allRowsDataTable = new DataTable('approval_all_entries', $query);
-        $allRowsDataTable->deactivateConfiguration();
-        $allRowsDataTable->addColumn("user");
-        $allRowsDataTable->addColumn("week");
-        $allRowsDataTable->addColumn("status");
-        $allRowsDataTable->addColumn("actions", ['class' => 'actions alwaysVisible']);
+        return [$allRows, $pastRows, $currentRows, $futureRows, $warningNoUsers];
+    }
 
-        $allRowsAdapter = new ArrayAdapter($allRows);
-        $allRowsPagination = new Pagination($allRowsAdapter);
-        $allRowsDataTable->setPagination($allRowsPagination);
-        $allRowsDataTable->setSearchForm($form);
+    /**
+     * @param array<int, array> $rows
+     * @return array<int, array>
+     */
+    private function filterApprovableRows(array $rows): array
+    {
+        $currentUserId = $this->getUser()->getId();
+        $canManageHimself = $this->canManageHimself();
 
-        return $this->render('@Approval/to_approve.html.twig', [
-            'current_tab' => 'to_approve',
-            'all_rows_datatable' => $allRowsDataTable,
-            'past_rows' => $pastRows,
-            'current_rows' => $currentRows,
-            'future_rows' => $futureRows,
-            'warningNoUsers' => $warningNoUsers
-        ] + $this->getDefaultTemplateParams($this->settingsTool));
+        return array_values(array_filter($rows, function (array $row) use ($currentUserId, $canManageHimself) {
+            if ($row['status'] !== ApprovalStatus::SUBMITTED || !isset($row['approvalId'])) {
+                return false;
+            }
+
+            return $canManageHimself || $row['userId'] !== $currentUserId;
+        }));
+    }
+
+    /**
+     * Same rule as in the weekly report: only admins and teamleads with the self approve setting may approve their own weeks.
+     */
+    private function canManageHimself(): bool
+    {
+        return $this->securityTool->canViewAllApprovals()
+            || ($this->securityTool->canViewTeamApprovals()
+                && $this->settingsTool->getConfiguration(ConfigEnum::APPROVAL_TEAMLEAD_SELF_APPROVE_NY) == '1');
+    }
+
+    /**
+     * @return array<User>
+     */
+    private function getApprovableUsers(): array
+    {
+        if ($this->settingsTool->getConfiguration(ConfigEnum::APPROVAL_TEAMLEAD_SELF_APPROVE_NY) == '1') {
+            return $this->getUsers(true);
+        }
+
+        return $this->getUsers(false);
+    }
+
+    /**
+     * Checks the exact same week that is rendered in the weekly report (linked with the start date
+     * of the approval), so a week can only fail here when the approver can see the issues there.
+     */
+    private function hasBreakTimeIssues(Approval $approval): bool
+    {
+        $dateTimeFactory = $this->getDateTimeFactory($approval->getUser());
+        [, $errors] = $this->getTimesheets(
+            $approval->getUser(),
+            $dateTimeFactory->getStartOfWeek($approval->getStartDate()),
+            $dateTimeFactory->getEndOfWeek($approval->getStartDate())
+        );
+
+        return [] !== array_filter($errors);
+    }
+
+    /**
+     * Approves the given approval without any further validation, the caller has to ensure the current status.
+     */
+    private function approveApproval(Approval $approval): void
+    {
+        $history = new ApprovalHistory();
+        $history->setUser($this->getUser());
+        $history->setApproval($approval);
+        $history->setDate(new DateTime());
+        $history->setStatus($this->approvalStatusRepository->findOneBy(['name' => ApprovalStatus::APPROVED]));
+        $historyList = $approval->getHistory();
+        $historyList[] = $history;
+        $approval->setHistory($historyList);
+        $this->approvalHistoryRepository->persistFlush($history);
+
+        if ($this->settingsTool->getBooleanConfiguration(ConfigEnum::APPROVAL_MAIL_ACTION_NY, true)) {
+            $this->emailTool->sendStatusChangedEmail(
+                $approval,
+                $this->getUser()->getDisplayName(),
+                $this->approvalRepository->getUrl((string) $approval->getUser()->getId(), $approval->getStartDate()->format('Y-m-d'))
+            );
+        }
+    }
+
+    /**
+     * @param array<int, int|string> $approvalIds ids of the approvals which can be approved, rendered as hidden field
+     * @return FormInterface<mixed>
+     */
+    private function createAutoApproveForm(array $approvalIds = []): FormInterface
+    {
+        return $this->createFormBuilder(null, [
+            'action' => $this->generateUrl('approval_bundle_to_approve_auto_approve'),
+            'method' => 'POST',
+        ])->add('approvals', HiddenType::class, [
+            'label' => false,
+            'data' => implode(',', $approvalIds),
+        ])->getForm();
     }
 
     protected function getToolbarForm(ApprovalQuery $query): FormInterface
@@ -558,10 +763,7 @@ class WeekReportController extends BaseApprovalController
 
         $timesheets = $this->timesheetRepository->getTimesheetsForQuery($timesheetQuery);
 
-        if (
-            $this->settingsTool->isInConfiguration(ConfigEnum::APPROVAL_BREAKCHECKS_NY) == false or
-            $this->settingsTool->getConfiguration(ConfigEnum::APPROVAL_BREAKCHECKS_NY)
-        ) {
+        if ($this->settingsTool->isBreakChecksActive()) {
             $errors = $this->breakTimeCheckToolGER->checkBreakTime($timesheets);
         } else {
             $errors = [];

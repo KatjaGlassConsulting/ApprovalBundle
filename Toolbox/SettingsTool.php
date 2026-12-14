@@ -35,6 +35,15 @@ class SettingsTool
         return $this->getConfiguration(ConfigEnum::APPROVAL_OVERTIME_NY, '1') !== '0';
     }
 
+    public function isBreakChecksActive(): bool
+    {
+        if (!$this->isInConfiguration(ConfigEnum::APPROVAL_BREAKCHECKS_NY)) {
+            return true;
+        }
+
+        return (bool) $this->getConfiguration(ConfigEnum::APPROVAL_BREAKCHECKS_NY);
+    }
+
     public function getBooleanConfiguration(string $key, bool $default = false): bool
     {
         return $this->getConfiguration($key, $default ? '1' : '0') === '1';

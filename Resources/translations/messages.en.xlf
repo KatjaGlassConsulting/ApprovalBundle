@@ -462,6 +462,26 @@
           consider these positive or negative values.
         </target>
       </trans-unit>
+      <trans-unit id="aPv7Kq1" resname="label.auto_approve">
+        <source>label.auto_approve</source>
+        <target>Approve all</target>
+      </trans-unit>
+      <trans-unit id="bPv7Kq2" resname="tooltip.auto_approve">
+        <source>tooltip.auto_approve</source>
+        <target>Approve all submitted weeks without break time issues</target>
+      </trans-unit>
+      <trans-unit id="cPv7Kq3" resname="confirm.auto_approve">
+        <source>confirm.auto_approve</source>
+        <target>Do you really want to approve all submitted weeks? Weeks with break time issues will not be approved.</target>
+      </trans-unit>
+      <trans-unit id="dPv7Kq4" resname="success.auto_approve">
+        <source>success.auto_approve</source>
+        <target>Approved weeks: %count%</target>
+      </trans-unit>
+      <trans-unit id="ePv7Kq5" resname="warning.auto_approve_failed">
+        <source>warning.auto_approve_failed</source>
+        <target>Not approved due to break time issues: %weeks%</target>
+      </trans-unit>
     </body>
   </file>
 </xliff>
